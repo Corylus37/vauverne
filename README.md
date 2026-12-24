@@ -18,3 +18,5 @@ Gratuit, sans compte. Tout se calcule dans le navigateur ; les notes et les dern
 ## Données
 
 IGN (LiDAR HD, photos aériennes, cartes), Géorisques, Grottocenter, Wikidata, Cartofriches (Cerema).
+
+Les lieux déjà signalés viennent d’OpenStreetMap : © les contributeurs d’OpenStreetMap, sous licence [ODbL](https://www.openstreetmap.org/copyright). La liste extraite, embarquée dans `index.html`, est réutilisable sous la même licence.
