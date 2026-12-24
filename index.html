@@ -36744,7 +36744,7 @@ const file = []; let actifs = 0;
 const limite = (f, vite) => new Promise((ok, ko) => { file[vite ? 'unshift' : 'push']([f, ok, ko, vite]); pompe(); });
 const encours = new Set(), stoppe = () => new DOMException('Analyse annulée', 'AbortError');
 function abandonne() { for (let i = file.length; i--;) if (!file[i][3]) file.splice(i, 1)[0][2](stoppe()); for (const c of encours) c.abort('annule'); }
-function pompe() { while (actifs < 5 && file.length) { const [f, ok, ko] = file.shift(); actifs++; f().then(ok, ko).finally(() => { actifs--; pompe(); }); } }
+function pompe() { while (actifs < 8 && file.length) { const [f, ok, ko] = file.shift(); actifs++; f().then(ok, ko).finally(() => { actifs--; pompe(); }); } }
 async function charge(u, type, vite, opt = {}) {
   return limite(async () => { let err; for (let k = 0; k < (vite ? 3 : 4); k++) { const c = new AbortController(), t = setTimeout(() => c.abort(), 60000); if (!vite) encours.add(c); try { const r = await fetch(u, { ...opt, signal: c.signal }); if (!r.ok || opt.headers && r.status !== 206) { c.abort(); throw new Error('réponse ' + r.status); } return await r[type](); } catch (e) { if (c.signal.reason === 'annule') throw stoppe(); err = e; if (navigator.onLine === false && vite) throw e; if (k < (vite ? 2 : 3)) await new Promise(z => setTimeout(z, 700 * (k + 1) ** 2)); } finally { clearTimeout(t); encours.delete(c); } } throw err; }, vite);
 }
@@ -36752,12 +36752,13 @@ const boite = (x0, y1, n) => `&BBOX=${x0},${y1 - n},${x0 + n},${y1}`;
 async function altitudes(k, x0, y1, n, px = n) { const b = await charge(`${WMS}&LAYERS=${ALT(k)}${boite(x0, y1, n)}&WIDTH=${px}&HEIGHT=${px}&FORMAT=image/x-bil;bits=32`, 'arrayBuffer'); if (b.byteLength !== px * px * 4) throw new Error('relief indisponible'); return new Float32Array(b); }
 async function pixels(couche, x0, y1, n, px) { const b = await charge(`${WMS}&LAYERS=${couche}${boite(x0, y1, n)}&WIDTH=${px}&HEIGHT=${px}&FORMAT=image/png&TRANSPARENT=TRUE`, 'blob'), i = await createImageBitmap(b, { colorSpaceConversion: 'none' }), c = new OffscreenCanvas(px, px), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(i, 0, 0); return g.getImageData(0, 0, px, px); }
 const CODE = new Map([[0xcf9646, 1], [0x5a6e28, 2], [0x46963c, 3], [0xb41414, 4], [0x288c8c, 5], [0x969696, 0], [0x999999, 0]]);
-// Relief et hauteur à 50 cm sur 64 m autour de chaque lieu à relire. Par quart de carré : un seul gros morceau dès que 13 lieux s'y trouvent, sinon un petit par lieu
-async function reliefsFins(fins, x0, y1, n) {
+// Relief et hauteur à 50 cm sur 64 m autour de chaque lieu à relire. Par quart de carré : un seul gros morceau dès que 13 lieux s'y trouvent, sinon un petit par lieu.
+// « pret » reçoit les numéros des lieux d'un quart dès que leur relief est là : leur relecture commence sans attendre les autres
+async function reliefsFins(fins, x0, y1, n, pret) {
   const o = new Array(fins.length).fill(null), Q = n / 2, seul = async k => { const f = fins[k]; try { o[k] = await Promise.all(['MNT', 'MNH'].map(c => altitudes(c, f.x - 32, f.y + 32, 64, 128))); } catch { } };
   await Promise.all([0, 1, 2, 3].map(async q => { const a = x0 + (q & 1) * Q, b = y1 - (q >> 1) * Q, ids = fins.map((f, k) => k).filter(k => fins[k].x >= a && fins[k].x < a + Q && fins[k].y <= b && fins[k].y > b - Q);
-    if (ids.length > 12) try { const m = Q + 64, [z, h] = await Promise.all(['MNT', 'MNH'].map(c => altitudes(c, a - 32, b + 32, m, 2 * m))), coupe = (t, f) => { const i = 2 * (f.x - a), j = 2 * (b - f.y), r = new Float32Array(16384); for (let y = 0; y < 128; y++) r.set(t.subarray((j + y) * 2 * m + i, (j + y) * 2 * m + i + 128), y * 128); return r; }; for (const k of ids) o[k] = [coupe(z, fins[k]), coupe(h, fins[k])]; return; } catch { }
-    await Promise.all(ids.map(seul)); })); return o;
+    if (ids.length > 12) try { const m = Q + 64, [z, h] = await Promise.all(['MNT', 'MNH'].map(c => altitudes(c, a - 32, b + 32, m, 2 * m))), coupe = (t, f) => { const i = 2 * (f.x - a), j = 2 * (b - f.y), r = new Float32Array(16384); for (let y = 0; y < 128; y++) r.set(t.subarray((j + y) * 2 * m + i, (j + y) * 2 * m + i + 128), y * 128); return r; }; for (const k of ids) o[k] = [coupe(z, fins[k]), coupe(h, fins[k])]; } catch { }
+    await Promise.all(ids.filter(k => !o[k]).map(seul)); await pret(ids.filter(k => o[k]), o); }));
 }
 // la photo de 1950-1965 en gris sur tout le carré, à 80 cm ; rend une fonction qui en découpe 128 m autour d'un relief
 async function ancienne(x0, y1, n) { try { const px = Math.round(n / .8), d = (await pixels(EPOQUES[0][1], x0, y1, n, px)).data; return (x, y) => { const i0 = Math.round((x - 64 - x0) / .8), j0 = Math.round((y1 - y - 64) / .8), g = new Uint8Array(25600); for (let j = 0; j < 160; j++) for (let i = 0; i < 160; i++) { const q = 4 * ((j0 + j) * px + i0 + i); g[j * 160 + i] = .299 * d[q] + .587 * d[q + 1] + .114 * d[q + 2] + .5; } return g; }; } catch { return () => null; } }
@@ -36802,7 +36803,10 @@ function decode(d) {
   }
   return new Promise((ok, ko) => { const n = ++tourLaz; attenteLaz.set(n, [ok, ko]); ouvrierLaz.postMessage({ n, wasm: wasmLaz, ...d }, d.morceaux.map(m => m.d)); });
 }
-const morceau = (u, a, n, vite) => charge(u, 'arrayBuffer', vite, { headers: { Range: `bytes=${a}-${a + n - 1}` } }).then(b => { if (b.byteLength !== n) throw new Error('Morceau de points laser incomplet.'); return b; });
+// ce service refuse plus de quelques demandes à la fois : quatre au plus, les autres attendent leur tour
+const guichet = []; let servis = 0; const auGuichet = f => new Promise((ok, ko) => { guichet.push([f, ok, ko]); avanceGuichet(); });
+function avanceGuichet() { while (servis < 4 && guichet.length) { const [f, ok, ko] = guichet.shift(); servis++; f().then(ok, ko).finally(() => { servis--; avanceGuichet(); }); } }
+const morceau = (u, a, n, vite) => auGuichet(() => charge(u, 'arrayBuffer', vite, { headers: { Range: `bytes=${a}-${a + n - 1}` } })).then(b => { if (b.byteLength !== n) throw new Error('Morceau de points laser incomplet.'); return b; });
 // En-tête et table des morceaux d'une dalle de 1 km² ; les dalles déjà lues restent en mémoire.
 function dalle(x, y, vite) {
   const cle = `${Math.floor(x / 1000)}_${Math.floor(y / 1000)}`; if (dalles.has(cle)) return dalles.get(cle);
@@ -36823,7 +36827,7 @@ async function pointsLaser(x, y, r, { vite, lmin = 2 } = {}) {
     const d = await dalle(a, b, vite); if (!d) return null;
     const K = d.N.filter(k => { const s = d.cote / 2 ** k.l, a = d.x0 + k.X * s, b = d.y0 + k.Y * s; return k.l >= lmin && a < x + r && a + s > x - r && b < y + r && b + s > y - r; }).sort((p, q) => p.o - q.o); if (!K.length) return null;
     // les morceaux voisins dans le fichier partent en une seule demande
-    const L = []; for (const k of K) { const q = L.at(-1); if (q && k.o - q.b < 60000 && k.o + k.t - q.a < 3e6) { q.b = k.o + k.t; q.k.push(k); } else L.push({ a: k.o, b: k.o + k.t, k: [k] }); }
+    const L = []; for (const k of K) { const q = L.at(-1); if (q && k.o - q.b < 150000 && k.o + k.t - q.a < 3e6) { q.b = k.o + k.t; q.k.push(k); } else L.push({ a: k.o, b: k.o + k.t, k: [k] }); }
     const morceaux = (await Promise.all(L.map(async q => { const b = await morceau(d.u, q.a, q.b - q.a, vite); return q.k.map(k => ({ d: b.slice(k.o - q.a, k.o - q.a + k.t), n: k.c })); }))).flat();
     return decode({ morceaux, X: x, Y: y, r, ech: d.ech, dec: d.dec, long: d.long, format: d.format });
   }));
@@ -36857,13 +36861,19 @@ function toitLisse(P, x, y, a, m, S, D) {
 
 
 /* ---------- moteur en arrière-plan ---------- */
-const src = document.getElementById('moteur').textContent + '\nonmessage=e=>{self.voit=v=>postMessage({n:e.data.n,v});try{postMessage({n:e.data.n,r:e.data.f?e.data.f.map(f=>affine(f.E,f.z,f.h,f.ph)):tuile(e.data.d)})}catch(x){postMessage({n:e.data.n,err:String(x)})}}';
-const ouvriers = Array.from({ length: Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) >> 1)) }, () => new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))); let tour = 0; const attente = new Map();
+const src = document.getElementById('moteur').textContent + '\nonmessage=e=>{self.voit=v=>postMessage({n:e.data.n,v});try{postMessage({n:e.data.n,r:e.data.chauffe?!!reseau4():e.data.f?e.data.f.map(f=>affine(f.E,f.z,f.h,f.ph)):tuile(e.data.d)})}catch(x){postMessage({n:e.data.n,err:String(x)})}}';
+// un calculateur par cœur en laissant deux cœurs à l'affichage ; moitié moins sur un téléphone, dont la mémoire est comptée
+const COEURS = navigator.hardwareConcurrency || 4, NB = matchMedia('(pointer: coarse)').matches ? COEURS >> 1 : COEURS - 2;
+const ouvriers = Array.from({ length: Math.max(2, Math.min(matchMedia('(pointer: coarse)').matches ? 4 : 6, NB)) }, () => new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))); let tour = 0; const attente = new Map();
 ouvriers.forEach(w => w.onmessage = e => { const [ok, ko, voit] = attente.get(e.data.n); if (e.data.v) return voit?.(e.data.v); attente.delete(e.data.n); e.data.err ? ko(new Error(e.data.err)) : ok(e.data.r); });
-// les relectures sont partagées entre les calculateurs, par paquets de 20
-const secondRegard = async l => { const g = []; for (let i = 0; i < l.length; i += 20) g.push(revote(l.slice(i, i + 20))); return (await Promise.all(g)).flat(); };
-const revote = f => new Promise((ok, ko) => { const n = ++tour; attente.set(n, [ok, ko]); ouvriers[n % ouvriers.length].postMessage({ n, f }); });
-const calcule = (d, voit) => new Promise((ok, ko) => { const n = ++tour; attente.set(n, [ok, ko, voit]); ouvriers[n % ouvriers.length].postMessage({ n, d }, [d.z.buffer, d.h.buffer, d.c.buffer]); });
+// les relectures partent par paquets de 6 vers le premier calculateur libre ; « lu » reçoit chaque paquet dès qu'il est prêt
+const libres = ouvriers.map(() => 0);
+const secondRegard = async (l, lu) => { const g = []; for (let i = 0; i < l.length; i += 6) g.push(revote(l.slice(i, i + 6)).then(r => { lu?.(i, r); return r; })); return (await Promise.all(g)).flat(); };
+const envoie = (m, voit, prises) => new Promise((ok, ko) => { const n = ++tour, k = libres.indexOf(Math.min(...libres)), poids = m.d ? 20 : 1, rend = f => v => { libres[k] -= poids; f(v); }; libres[k] += poids; attente.set(n, [rend(ok), rend(ko), voit]); ouvriers[k].postMessage({ n, ...m }, prises || []); });
+// le quatrième réseau se prépare pendant le téléchargement des cartes, pour ne pas faire attendre la relecture
+let chaud = false; const chauffe = () => { if (chaud) return; chaud = true; ouvriers.forEach(w => { const n = ++tour; attente.set(n, [() => 0, () => 0]); w.postMessage({ n, chauffe: 1 }); }); };
+const revote = f => envoie({ f });
+const calcule = (d, voit) => envoie({ d }, voit, [d.z.buffer, d.h.buffer, d.c.buffer]);
 
 /* ---------- photos : l'objet est-il resté au même endroit ? ---------- */
 async function memePlace(a) {
@@ -36923,21 +36933,32 @@ function profil(z, h, N, M, x0, y1) {
   const q = m.j * N + m.i; return { x: x0 + m.i, y: y1 - m.j, long: L, sol: Array.from(z.subarray(q, q + L + 1)), arbres: Array.from(h.subarray(q, q + L + 1), v => Math.max(0, Math.min(45, v || 0))) };
 }
 async function analyse({ x, y, km = 1, distance = 100, etape: dit = () => { }, sol, suit: voit = () => { }, signal }) {
-  const vivant = () => { if (signal?.aborted) throw stoppe(); }, etape = (t, p) => signal?.aborted || dit(t, p), suit = e => { if (!signal?.aborted) try { voit(e); } catch (x) { console.warn(x); } }; signal?.addEventListener('abort', abandonne, { once: true });
+  const vivant = () => { if (signal?.aborted) throw stoppe(); }, etape = (t, p) => signal?.aborted || dit(t, p), suit = e => { if (!signal?.aborted) try { voit(e); } catch (x) { console.warn(x); } }; signal?.addEventListener('abort', abandonne, { once: true }); chauffe();
   const H = km * 500, cx = Math.round(x), cy = Math.round(y), z = [cx - H, cy - H, cx + H, cy + H], b = [z[0] - 300, z[1] - 300, z[2] + 300, z[3] + 300], M = 96, T = 1000, N = T + 2 * M; const manque = [], b1 = [z[0] - 1000, z[1] - 1000, z[2] + 1000, z[3] + 1000];
   etape('Lecture des bâtiments, routes et noms de lieux…', 0.02);
   const w = (t, k = b) => wfs(t, k).catch(() => { manque.push(t); return []; }), [lon, lat] = L93.vers(cx, cy);
+  // le relief du premier carré part en même temps que les cartes : c'est autant d'attente en moins
+  const releve = (x0, y1) => { const p = Promise.all([altitudes('MNT', x0, y1, N), altitudes('MNH', x0, y1, N), classes(x0, y1, N), infrarouge(x0, y1, N)]); p.catch(() => 0); return p; };
+  const avance = releve(z[0] - M, z[3] + M), nh = (2 * H + 1600) / 10, large = charge(`${WMS}&LAYERS=ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES&BBOX=${z[0] - 800},${z[1] - 800},${z[2] + 800},${z[3] + 800}&WIDTH=${nh}&HEIGHT=${nh}&FORMAT=image/x-bil;bits=32`, 'arrayBuffer'); large.catch(() => 0);
   const [bf, zai, habit, lieux, oro, routes, rails, elec, eau, cimet, sport, reserv, tunnels, cav, cas, gro, wik] = await Promise.all([wfs('batiment', b), wfs('zone_d_activite_ou_d_interet', b), w('zone_d_habitation', b1), w('lieu_dit_non_habite', b1), w('detail_orographique', b1), wfs('troncon_de_route', b), w('troncon_de_voie_ferree'), w('ligne_electrique'), w('surface_hydrographique'), w('cimetiere'), w('terrain_de_sport'), w('reservoir'), w('construction_lineaire'), risques('cavites', lon, lat, H * 1.42 + 3000).catch(() => { manque.push('cavités Géorisques'); return []; }), risques('ssp/casias', lon, lat, H * 1.5).catch(() => { manque.push('sites industriels Géorisques'); return []; }), grottocenter(b1).catch(() => { manque.push('Grottocenter'); return []; }), wikidata(b).catch(() => { manque.push('Wikidata'); return []; })]);
   const cours = tunnels.some(f => f.properties.nature === 'Tunnel') ? await w('troncon_hydrographique') : []; vivant(); const bats = []; for (const f of bf) for (const P of anneaux(f.geometry)) bats.push({ rings: P, p: f.properties });
   suit({ quoi: 'lu', zone: z, km: km * km, bats: bats.map(q => q.rings[0]), routes: [...routes, ...rails].map(f => f.geometry.coordinates).flatMap(c => Array.isArray(c[0][0]) ? c : [c]), cavites: cav.length + gro.length, noms: lieux.length + habit.length + oro.length });
   const data = { bats, zai, habit, lieux, oro, routes, rails, elec, eau, cimet, sport, reserv, tunnels, cours, cands: [], etats: [], cavites: cav.map(c => { const p = L93.de(c.longitude, c.latitude); return { x: p[0], y: p[1], nom: c.nom, type: c.type }; }).concat(gro), patrimoine: wik, friches: frichesDans(b), mines: minesDans(b), casias: cas.filter(c => c.geom).map(c => { const p = L93.de(...c.geom.coordinates); return { x: p[0], y: p[1], nom: c.nom_etablissement, activite: c.activite_principale, statut: c.statut, lien: c.fiche_risque }; }) };
-  const nh = (2 * H + 1600) / 10, ctx = await charge(`${WMS}&LAYERS=ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES&BBOX=${z[0] - 800},${z[1] - 800},${z[2] + 800},${z[3] + 800}&WIDTH=${nh}&HEIGHT=${nh}&FORMAT=image/x-bil;bits=32`, 'arrayBuffer').then(q => { const a = new Float32Array(q); if (a.length !== nh * nh) throw new Error('Le relief à 10 m n’a pas pu être chargé. Réessaie dans quelques minutes.'); for (let i = 0; i < a.length; i++) if (!(a[i] > -50)) a[i] = 0; return { a, n: nh, x0: z[0] - 800, y1: z[3] + 800 }; });
+  const ctx = await large.then(q => { const a = new Float32Array(q); if (a.length !== nh * nh) throw new Error('Le relief à 10 m n’a pas pu être chargé. Réessaie dans quelques minutes.'); for (let i = 0; i < a.length; i++) if (!(a[i] > -50)) a[i] = 0; return { a, n: nh, x0: z[0] - 800, y1: z[3] + 800 }; });
   const tuiles = []; for (let x = z[0]; x < z[2]; x += T) for (let y = z[3]; y > z[1]; y -= T) tuiles.push([x - M, y + M]);
   let fait = 0, sansIR = 0, vides = 0, rates = 0; etape(`Analyse du relief : 0 sur ${tuiles.length} km²`, 0.1);
   vivant(); await Promise.all(tuiles.map(async ([x0, y1]) => { try {
-    const [zz, h, c, ir] = await Promise.all([altitudes('MNT', x0, y1, N), altitudes('MNH', x0, y1, N), classes(x0, y1, N), infrarouge(x0, y1, N)]); vivant(); if (!ir) sansIR++; sol?.({ z: zz.slice(), n: N, x0, y1 }); suit({ quoi: 'sol', x0: x0 + M, y1: y1 - M, coupe: profil(zz, h, N, M, x0, y1) }); const ids = [], bs = []; bats.forEach((q, i) => { const p = q.rings[0][0]; if (p[0] > x0 && p[0] < x0 + N && p[1] < y1 && p[1] > y1 - N) { ids.push(i); bs.push({ rings: q.rings }); } });
-    const r = await calcule({ z: zz, h, c, N, x0, y1, bats: bs, marge: M, ir, ctx }, suit); suit({ quoi: 'fini', x0: x0 + M, y1: y1 - M }); if (r.vide) vides++;
-    if (r.fins?.length) { const [vieille, R] = await Promise.all([ancienne(x0, y1, N), reliefsFins(r.fins, x0, y1, N)]); vivant(); const g = r.fins.map((f, k) => R[k] && { E: f.E, z: R[k][0], h: R[k][1], ph: vieille(f.x, f.y) }), l = g.filter(Boolean), v = l.length ? await secondRegard(l) : [], pente = penteAutour(ctx, x0 + N / 2, y1 - N / 2); let i = 0; g.forEach((f, k) => { if (!f) return; const lu = v[i++], nat = lu && escarpe(lu, pente); if (nat) for (const c of r.cands) if (c.fin === k) c.nat = nat; }); }
+    const [zz, h, c, ir] = await (x0 === z[0] - M && y1 === z[3] + M ? avance : releve(x0, y1)); vivant(); if (!ir) sansIR++; sol?.({ z: zz.slice(), n: N, x0, y1 }); suit({ quoi: 'sol', x0: x0 + M, y1: y1 - M, coupe: profil(zz, h, N, M, x0, y1) }); const ids = [], bs = []; bats.forEach((q, i) => { const p = q.rings[0][0]; if (p[0] > x0 && p[0] < x0 + N && p[1] < y1 && p[1] > y1 - N) { ids.push(i); bs.push({ rings: q.rings }); } });
+    const photo = ancienne(x0, y1, N), r = await calcule({ z: zz, h, c, N, x0, y1, bats: bs, marge: M, ir, ctx }, suit); suit({ quoi: 'fini', x0: x0 + M, y1: y1 - M }); if (r.vide) vides++;
+    if (r.cands.some(c => c.t === 'vehicule' || c.src === 'vehicule')) dalle(x0 + N / 2, y1 - N / 2).catch(() => 0); // l'index des points laser se charge pendant la relecture
+    if (r.fins?.length) {
+      suit({ quoi: 'relire', nb: r.fins.length }); const pente = penteAutour(ctx, x0 + N / 2, y1 - N / 2), nats = new Map();
+      await reliefsFins(r.fins, x0, y1, N, async (ids, R) => {
+        const vieille = await photo; vivant(); if (!ids.length) return;
+        await secondRegard(ids.map(k => { const f = r.fins[k]; return { E: f.E, z: R[k][0], h: R[k][1], ph: vieille(f.x, f.y) }; }), (i, L) => suit({ quoi: 'relue', L: L.map((lu, j) => { const k = ids[i + j], nat = lu && escarpe(lu, pente); if (nat) nats.set(k, nat); return { x: r.fins[k].x, y: r.fins[k].y, nat }; }) })); vivant();
+      });
+      for (const c of r.cands) if (nats.has(c.fin)) c.nat = nats.get(c.fin);
+    }
     data.cands.push(...r.cands); for (const e of r.etats) data.etats.push({ ...e, id: ids[e.id] });
   } catch (x) { vivant(); rates++; console.warn(x); } fait++; etape(`Analyse du relief : ${fait} sur ${tuiles.length} km²`, 0.1 + 0.75 * fait / tuiles.length); }));
   vivant(); if (rates === tuiles.length) throw new Error('Le relief n’a pas pu être chargé. Réessaie dans quelques minutes.');
@@ -36948,11 +36969,11 @@ async function analyse({ x, y, km = 1, distance = 100, etape: dit = () => { }, s
   const lots = []; for (let i = 0; i < r.liste.length; i += 25) lots.push(r.liste.slice(i, i + 25));
   parParcelle(r, (await Promise.all(lots.map(l => wfs('CADASTRALPARCELS.PARCELLAIRE_EXPRESS:parcelle', null, requeteParcelles(l)).catch(() => { if (!manque.includes('parcelles')) manque.push('parcelles'); return []; })))).flat());
   vivant(); const tv = r.liste.filter(a => a.fam === 'vehicule'), vs = tv.filter(a => !a.cache).sort((p, q) => p.veg - q.veg).slice(0, 60).concat(tv.filter(a => a.cache).sort((p, q) => q.voisins - p.voisins || q.fill - p.fill).slice(0, 60)); let v = 0;
-  const pas = (d, t) => etape(`${t} : ${d} sur ${vs.length} objets`, 0.86 + 0.13 * (v += .5) / vs.length); let i1 = 0;
+  const pas = (d, t) => { etape(`${t} : ${d} sur ${vs.length} objets`, 0.86 + 0.13 * (v += .5) / vs.length); suit({ quoi: 'verif', part: v / vs.length, objets: vs.length }); }; suit({ quoi: 'verif', part: vs.length ? 0 : 1, objets: vs.length }); let i1 = 0;
   await Promise.all(vs.map(async a => { const ir = await infrarouge(a.x - 12, a.y + 12, 24, 96); if (ir) a.ir = verdure(ir, 96, .25, a); }));
   // les points laser disent s'il y a vraiment un objet posé là, et de quelle hauteur ; les objets voisins partagent la même lecture
   const lots2 = []; for (const a of vs) { if (a.ir >= .05) continue; const g = lots2.find(g => Math.hypot(g[0].x - a.x, g[0].y - a.y) < 25); if (g) g.push(a); else lots2.push([a]); }
-  await Promise.all(lots2.filter(g => !g.every(a => a.cache)).slice(0, 30).concat(lots2.filter(g => g.every(a => a.cache) && (g.length > 1 || g[0].voisins > 1)).sort((p, q) => q.length - p.length).slice(0, 14)).map(async g => { try { const P = await pointsLaser(g[0].x, g[0].y, 7.5 + Math.max(...g.map(a => Math.max(Math.abs(a.x - g[0].x), Math.abs(a.y - g[0].y)))), { lmin: 3 }); if (P) for (const a of g) a.laser = objetLaser(P, a.x - g[0].x, a.y - g[0].y, a.cache ? a : null); } catch (e) { vivant(); console.warn(e); } i1 += g.length; pas(i1, 'Lecture des points laser'); }));
+  await Promise.all(lots2.filter(g => !g.every(a => a.cache)).slice(0, 30).concat(lots2.filter(g => g.every(a => a.cache) && (g.length > 1 || g[0].voisins > 1)).sort((p, q) => q.length - p.length).slice(0, 14)).map(async g => { try { const P = await pointsLaser(g[0].x, g[0].y, 7.5 + Math.max(...g.map(a => Math.max(Math.abs(a.x - g[0].x), Math.abs(a.y - g[0].y)))), { lmin: 3 }); if (P) for (const a of g) a.laser = objetLaser(P, a.x - g[0].x, a.y - g[0].y, a.cache ? a : null); } catch (e) { vivant(); console.warn(e); if (!manque.includes('points laser de certains objets')) manque.push('points laser de certains objets'); } i1 += g.length; pas(i1, 'Lecture des points laser'); }));
   vivant(); let i2 = 0; await Promise.all(vs.map(async a => { if (!(a.ir >= .05) && !(a.laser && a.laser.n < 8) && !(a.cache && !a.laser?.lisse)) a.photos = await memePlace(a); Object.assign(a, criteres(a)); pas(++i2, 'Comparaison des photos'); }));
   vivant(); trieVehicules(r); r.liste.sort((p, q) => rangFam(p) - rangFam(q) || q.pct - p.pct); r.liste.forEach((a, i) => a.num = i + 1); r.pz = pz; r.foyers = pz ? foyers(pz, 2).slice(0, 6) : [];
   const ordinaires = r.liste.filter(a => ORDINAIRES.includes(a.fam)).length, avertissements = [vides ? `${vides} km² sans LiDAR` : '', sansIR ? `${sansIR} km² sans photo infrarouge` : '', rates ? `${rates} km² sur ${tuiles.length} non chargés` : '', manque.length ? 'données manquantes : ' + manque.join(', ').replace(/_/g, ' ') : ''].filter(Boolean);
@@ -37158,18 +37179,20 @@ class Carte {
 return { Moteur, Carte, PALETTES, GENRE, codeLoin }; })();
 const attente = (() => {
 // L'attente pendant une analyse. Tout ce qui s'affiche vient du moteur, au moment où il le fait :
-// « lu » (bâtiments, routes), « sol » (relief d'un km² et coupe du terrain), « formes » (reliefs repérés), « vue » (une forme examinée), « fini », « tri » (bilan).
+// « lu » (bâtiments, routes), « sol » (relief d'un km² et coupe du terrain), « formes » (reliefs repérés), « vue » (une forme examinée), « fini »,
+// « relire » et « relue » (seconde lecture, de près, des formes intrigantes), « tri » (bilan), « verif » (objets contrôlés un par un).
 // Rien d'autre à faire que d'appeler recoit(e) pour chaque événement, puis fin().
-const NATURES = [['eau', 'Mare ou bassin'], ['carriere', 'Carrière'], ['guerre', 'Tranchée ou trou d’obus'], ['doline', 'Doline ou gouffre'], ['grotte', 'Paroi à grottes'], ['chateau', 'Motte ou enceinte'], ['bunker', 'Fort ou redoute'], ['bunker', 'Blockhaus ou abri'], ['moulin', 'Butte de moulin'], ['ruine', 'Murs en ruine'], ['banal', 'Talus'], ['banal', 'Fossé ou ruisseau'], ['banal', 'Chemin'], ['banal', 'Relief naturel']];
+const NATURES = [['eau', 'Mare ou bassin'], ['carriere', 'Carrière'], ['guerre', 'Tranchée ou trou d’obus'], ['doline', 'Doline ou gouffre'], ['grotte', 'Paroi à grottes'], ['chateau', 'Motte ou enceinte'], ['bunker', 'Fort ou redoute'], ['bunker', 'Blockhaus ou abri'], ['moulin', 'Butte de moulin'], ['ruine', 'Murs en ruine'], ['banal', 'Talus'], ['banal', 'Fossé ou ruisseau'], ['banal', 'Chemin'], ['banal', 'Relief naturel'], ['chateau', 'Dolmen ou menhir'], ['carriere', 'Entrée de mine']];
 const BANAL = new Set([0, 10, 11, 12, 13]), ordinaire = n => { let s = 0; for (const k of BANAL) s += n[k]; return s; };
 const TEXTES = [
   ['Je demande les relevés à l’IGN', ['Un avion a survolé la France avec un laser. Entre les feuilles, quelques rayons touchent le sol : c’est lui que je vais lire.', 'Je lis aussi les bâtiments, les routes et les cavités déjà connues, pour ne pas les confondre avec un lieu oublié.']],
   ['J’enlève les arbres', ['Voici une vraie coupe de ce terrain, sur 110 m. Je garde seulement les rayons qui ont touché le sol.', 'Une fois la forêt retirée, le moindre creux se voit, même sous des arbres de 30 m.']],
   ['J’examine chaque forme', ['Je mesure sa profondeur, sa pente et ce qui l’entoure, puis je la compare à environ 20 000 lieux déjà connus.', 'La plupart sont des chemins, des fossés ou des talus. Je les mets de côté.', 'Plusieurs avis sont demandés pour chaque forme intrigante, et je retiens leur moyenne.', 'Les points de couleur, sur la carte, sont les formes qui sortent de l’ordinaire.']],
-  ['Je garde seulement l’oublié', ['Tout ce qui touche une maison, une ferme, une route ou une parcelle occupée est retiré.']]];
+  ['Je relis de près les plus intrigantes', ['Je reprends chaque forme intrigante avec un relief deux fois plus fin, et une photo prise entre 1950 et 1965.', 'À cette époque, beaucoup de lieux aujourd’hui sous les arbres étaient encore à découvert.']],
+  ['Je garde seulement l’oublié', ['Tout ce qui touche une maison, une ferme, une route ou une parcelle occupée est retiré.', 'Je relis les points du laser autour des objets de la taille d’un véhicule, pour écarter les buissons et les ombres.', 'Je compare les photos de plusieurs années : une voiture garée s’en va, une épave reste.']]];
 
 function attente({ boite, carte, nom, km, duree, vignette, el, typo, nf, calme, couleurs, annuler }) {
-  const t0 = performance.now(), E = { lu: null, sols: [], pts: [], vues: [], intrigue: 0, finis: 0, tri: null, prevu: 0 }, n = km * km, fige = calme();
+  const t0 = performance.now(), E = { lu: null, sols: [], pts: [], vues: [], intrigue: 0, finis: 0, tri: null, prevu: 0, montre: [], relire: 0, relues: 0, verif: null }, n = km * km, fige = calme();
   let vivant = true, scene = 0, depuis = t0, tour = 0, iv = 0, cour = null, vuA = 0, reste = null, change = 0, nb = 0;
   const h = el('h2'), p = el('p', { className: 'methode' }), temps = el('span', { className: 'reste' }), barres = [0, 1, 2, 3].map(() => el('i')), cv = el('canvas', { ariaHidden: 'true' }), leg = el('span', { className: 'leg' });
   const mini = el('canvas'), noms = el('div', { className: 'avis' }), verdict = el('b', { className: 'verdict' }), forme = el('div', { className: 'forme', hidden: true }, el('span', { className: 'cadre' }, mini), el('div', {}, verdict, noms)); mini.dataset.libre = 1;
@@ -37193,8 +37216,8 @@ function attente({ boite, carte, nom, km, duree, vignette, el, typo, nf, calme, 
 
   /* ----- la loupe : la forme la plus intrigante de celles que le moteur vient d'examiner ----- */
   function loupe(t) {
-    if (t - change < (fige ? 3000 : 1250) || vuA >= E.vues.length) return; const L = E.vues.slice(vuA); vuA = E.vues.length; change = t; const banale = ++nb % 3 === 0, v = L.reduce((a, b) => (ordinaire(b.nat) < ordinaire(a.nat)) !== banale ? b : a); E.cible = v; E.quand = t; const montre = () => { if (scene < 2) return; cv.hidden = true; forme.style.visibility = '';
-    const T = v.nat.map((q, k) => [q, k]).sort((a, b) => b[0] - a[0]).slice(0, 3).filter(a => a[0] >= .01), ord = ordinaire(v.nat) > .5; verdict.textContent = ord ? 'Relief ordinaire' : 'Forme intrigante'; verdict.className = 'verdict' + (ord ? '' : ' oui');
+    if (t - change < (fige ? 3000 : scene === 4 ? 2200 : 1250)) return; if (scene === 4 && vuA >= E.montre.length) vuA = E.gardes; if (vuA >= E.montre.length) return; const L = scene === 4 ? [E.montre[vuA]] : E.montre.slice(vuA); vuA = scene === 4 ? vuA + 1 : E.montre.length; change = t; const banale = scene === 2 && ++nb % 3 === 0, v = L.reduce((a, b) => (ordinaire(b.nat) < ordinaire(a.nat)) !== banale ? b : a); E.cible = v; E.quand = t; const montre = () => { if (scene < 2) return; cv.hidden = true; forme.hidden = false; forme.style.visibility = '';
+    const T = v.nat.map((q, k) => [q, k]).sort((a, b) => b[0] - a[0]).slice(0, 3).filter(a => a[0] >= .01), ord = ordinaire(v.nat) > .5; verdict.textContent = v.garde ? 'Lieu gardé' : ord ? 'Relief ordinaire' : 'Forme intrigante'; verdict.className = 'verdict' + (ord ? '' : ' oui');
     noms.replaceChildren(...T.map(([q, k]) => el('div', {}, el('span', {}, NATURES[k][1]), el('em', {}, `${Math.round(q * 100)} %`), el('i', { style: `--w:${q * 100}%;--c:${BANAL.has(k) ? '#8a8896' : '#b7a2ff'}` })))); leg.textContent = v.prof > .3 ? `${v.prof.toFixed(1).replace('.', ',')} m de profondeur, vu de près` : 'Vu de près, 90 m de côté'; };
     Promise.resolve(vignette(mini, v.x, v.y, 90)).then(montre); // l'image d'abord : jamais de cadre vide
   }
@@ -37206,33 +37229,34 @@ function attente({ boite, carte, nom, km, duree, vignette, el, typo, nf, calme, 
       E.lu.bats.forEach((b, i) => { const q = u * 1.6 - i / E.lu.bats.length; if (q <= 0) return; g.beginPath(); for (const c of b) g.lineTo(...carte.ecran(c[0], c[1])); g.closePath(); g.globalAlpha = (.7 + .3 * Math.max(0, 1 - q * 2)) * a; g.fillStyle = '#ffd36b'; g.fill(); g.lineWidth = 2; g.stroke(); }); g.globalAlpha = 1; }
     for (const q of E.pts) { const u = (t - q.t) / 500; if (u <= 0) continue; const e = carte.ecran(q.x, q.y); if (e[0] < -9 || e[1] < -9 || e[0] > w + 9 || e[1] > H + 9) continue; const v = q.v; let a = Math.min(1, u) * .75, r = 1.7, c = '#fff'; if (v) { const s = (t - v.t) / 700; if (v.f) { r = 4.2 + 7 * Math.max(0, 1 - s); c = v.c; a = 1; } else { a = Math.max(.16, .9 - s); r = 1.7 + 2 * Math.max(0, 1 - s); } }
       if (E.tri && !q.garde) a *= Math.max(0, 1 - (t - E.tri.t) / 900); if (a <= .01) continue; g.globalAlpha = a; g.beginPath(); g.arc(e[0], e[1], r, 0, 7); g.fillStyle = c; g.fill(); if (v?.f) { g.lineWidth = 1.6; g.strokeStyle = '#fff'; g.stroke(); } } g.globalAlpha = 1;
-    if (E.cible && !E.tri && scene === 2) { const v = E.cible, u = fige ? 1 : doux((t - E.quand) / 380), e = carte.ecran(v.x, v.y), d = Math.max(15, 45 / carte.r) + 40 * (1 - u), c = d * .45; g.globalAlpha = u; g.strokeStyle = '#fff'; g.lineWidth = 3; g.lineCap = 'round'; g.shadowColor = '#000'; g.shadowBlur = 6; for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.beginPath(); g.moveTo(e[0] + x * d, e[1] + y * (d - c)); g.lineTo(e[0] + x * d, e[1] + y * d); g.lineTo(e[0] + x * (d - c), e[1] + y * d); g.stroke(); } g.shadowBlur = 0; g.globalAlpha = 1; }
+    if (E.cible && scene >= 2) { const v = E.cible, u = fige ? 1 : doux((t - E.quand) / 380), e = carte.ecran(v.x, v.y), d = Math.max(15, 45 / carte.r) + 40 * (1 - u), c = d * .45; g.globalAlpha = u; g.strokeStyle = '#fff'; g.lineWidth = 3; g.lineCap = 'round'; g.shadowColor = '#000'; g.shadowBlur = 6; for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.beginPath(); g.moveTo(e[0] + x * d, e[1] + y * (d - c)); g.lineTo(e[0] + x * d, e[1] + y * d); g.lineTo(e[0] + x * (d - c), e[1] + y * d); g.stroke(); } g.shadowBlur = 0; g.globalAlpha = 1; }
   }
   carte.suit.push(dessine);
 
   /* ----- avancement et temps restant : la moyenne de cet appareil au début, le rythme réel ensuite ----- */
-  const examen = () => Math.max(E.finis / n, E.vues.length / Math.max(1, E.prevu) * E.formes / n), part = () => (E.lu ? .12 : 0) + .2 * E.sols.length / n + .63 * examen() + (E.tri ? .05 : 0); E.formes = 0;
+  const examen = () => Math.max(E.finis / n, E.vues.length / Math.max(1, E.prevu) * E.formes / n), relu = () => E.finis / n * (E.relire ? E.relues / E.relire : 1), part = () => (E.lu ? .1 : 0) + .15 * E.sols.length / n + .35 * examen() + .2 * relu() + (E.tri ? .02 : 0) + .18 * (E.verif?.part || 0); E.formes = 0;
   function compte(t) {
     const e = t - t0, q = part(), poids = Math.min(1, Math.max(0, (q - .1) * 1.6)), total = q > .05 ? duree * (1 - poids) + e / q * poids : Math.max(duree, e * 1.15), r = Math.max(0, total - e) / 1000; reste = reste == null ? r : Math.max(0, reste - .5 + (r - reste + .5) * .12);
-    const s = Math.max(5, Math.ceil(reste / 5) * 5); temps.textContent = typo(E.tri || reste < 4 ? 'Presque fini' : s >= 90 ? `Encore ${Math.round(s / 60)} min environ` : `Encore ${s} s environ`);
-    const F = [E.lu ? 1 : Math.min(.9, e / 9000), E.sols.length / n, examen(), E.tri ? 1 : 0]; barres.forEach((b, i) => b.style.width = Math.min(1, F[i]) * 100 + '%');
-    const T = [E.lu && `${nf(E.lu.bats.length)} bâtiment${E.lu.bats.length > 1 ? 's' : ''}, ${nf(E.lu.routes.length)} tronçons de route ou de chemin`, E.sols.length && `${E.sols.length} km² sur ${n}`, E.vues.length && `${nf(E.vues.length)} examinée${E.vues.length > 1 ? 's' : ''}, ${nf(E.intrigue)} intrigante${E.intrigue > 1 ? 's' : ''}`, E.tri && `${nf(Object.values(E.tri.ecartes).reduce((a, b) => a + b, 0))} endroits écartés`];
-    const ok = [!!E.lu, E.sols.length === n, E.finis === n, false], act = [!E.lu, !!E.lu && !ok[1], !!E.formes && !ok[2], !!E.tri]; pas.forEach((q, i) => { const x = typo(T[i] || ''); if (q.c.textContent !== x) q.c.textContent = x; q.e.className = ok[i] ? 'ok' : act[i] ? 'la' : ''; });
+    const s = Math.max(5, Math.ceil(reste / 5) * 5); temps.textContent = typo(q > .97 || reste < 1 && q > .9 ? 'Presque fini' : s >= 90 ? `Encore ${Math.round(s / 60)} min environ` : `Encore ${s} s environ`);
+    const F = [E.lu ? 1 : Math.min(.9, e / 9000), E.sols.length / n, (2 * examen() + relu()) / 3, E.tri ? .1 + .9 * (E.verif?.part || 0) : 0]; barres.forEach((b, i) => b.style.width = Math.min(1, F[i]) * 100 + '%');
+    const T = [E.lu && `${nf(E.lu.bats.length)} bâtiment${E.lu.bats.length > 1 ? 's' : ''}, ${nf(E.lu.routes.length)} tronçons de route ou de chemin`, E.sols.length && `${E.sols.length} km² sur ${n}`, E.vues.length && `${nf(E.vues.length)} examinée${E.vues.length > 1 ? 's' : ''}, ${nf(E.intrigue)} intrigante${E.intrigue > 1 ? 's' : ''}` + (E.relire ? `, ${nf(E.relues)} relue${E.relues > 1 ? 's' : ''} sur ${nf(E.relire)}` : ''), E.tri && `${nf(Object.values(E.tri.ecartes).reduce((a, b) => a + b, 0))} endroits écartés` + (E.verif?.objets ? `, ${nf(Math.round(E.verif.part * E.verif.objets))} objet${E.verif.part * E.verif.objets >= 1.5 ? 's' : ''} contrôlé${E.verif.part * E.verif.objets >= 1.5 ? 's' : ''} sur ${nf(E.verif.objets)}` : '')];
+    const ok = [!!E.lu, E.sols.length === n, E.finis === n && !!E.tri, false], act = [!E.lu, !!E.lu && !ok[1], !!E.formes && !ok[2], !!E.tri]; pas.forEach((q, i) => { const x = typo(T[i] || ''); if (q.c.textContent !== x) q.c.textContent = x; q.e.className = ok[i] ? 'ok' : act[i] ? 'la' : ''; });
   }
   let phrase = -1, dep = t0, sec = 0;
   function texte(t) { const [a, L] = TEXTES[scene], i = Math.min(Math.floor((t - dep) / 6500), 1e9) % L.length; if (phrase === scene * 10 + i) return; phrase = scene * 10 + i; h.textContent = typo(a); p.textContent = typo(L[i]); }
-  function va(s, t) { scene = s; dep = t; forme.hidden = s < 2 || s === 3 && !E.cible; if (s === 2) forme.style.visibility = 'hidden'; if (s === 1) { cour = E.sols[0]; depuis = t; tour = 0; } if (s === 2) change = 0; }
+  function va(s, t) { scene = s; dep = t; forme.hidden = s < 2 || s === 4 && !E.cible; if (s === 2) forme.style.visibility = 'hidden'; if (s === 1) { cour = E.sols[0]; depuis = t; tour = 0; } if (s === 2) change = 0; }
   function boucle(t) {
-    if (!vivant) return; if (scene === 0 && E.sols.length) va(1, t); if (scene === 1 && E.vues.length && (tour > 0 || t - depuis > 6200 || fige)) va(2, t); if (scene < 3 && E.tri) va(3, t);
-    scene < 2 ? coupe(t) : scene === 2 && loupe(t); texte(t); if (t - sec > 500) { sec = t; compte(t); } carte.sale = true; requestAnimationFrame(boucle);
+    if (!vivant) return; if (scene === 0 && E.sols.length) va(1, t); if (scene === 1 && E.vues.length && (tour > 0 || t - depuis > 6200 || fige)) va(2, t); if (scene === 2 && E.relues && E.finis === n) va(3, t); if (scene < 4 && E.tri) va(4, t);
+    if (scene < 2 || !cv.hidden) coupe(t); if (scene > 1) loupe(t); texte(t); if (t - sec > 500) { sec = t; compte(t); } carte.sale = true; requestAnimationFrame(boucle);
   }
   requestAnimationFrame(boucle);
   return {
     recoit(e) {
       const t = performance.now(); if (e.quoi === 'lu') E.lu = { ...e, t }; else if (e.quoi === 'sol') { if (e.coupe) E.sols.push(tranche(e.coupe)); } else if (e.quoi === 'fini') E.finis++;
       else if (e.quoi === 'formes') { E.formes++; E.prevu += e.pts.length; e.pts.forEach((q, i) => E.pts.push({ x: q[0], y: q[1], t: t + 900 * i / e.pts.length })); }
-      else if (e.quoi === 'vue') { const f = ordinaire(e.nat) <= .5, k = e.nat.indexOf(Math.max(...e.nat.filter((_, i) => !BANAL.has(i)))); E.vues.push(e); if (f) E.intrigue++; for (let i = E.pts.length - 1; i >= 0; i--) { const q = E.pts[i]; if (Math.abs(q.x - e.x) < 5 && Math.abs(q.y - e.y) < 5) { q.v = { t, f, c: couleurs[NATURES[k][0]] || '#fff' }; } } }
-      else if (e.quoi === 'tri') { for (const q of E.pts) q.garde = q.v?.f && e.liste.some(a => Math.abs(a.x - q.x) < 6 && Math.abs(a.y - q.y) < 6); E.tri = { ...e, t }; }
+      else if (e.quoi === 'vue') { const f = ordinaire(e.nat) <= .5, k = e.nat.indexOf(Math.max(...e.nat.filter((_, i) => !BANAL.has(i)))); E.vues.push(e); E.montre.push(e); if (f) E.intrigue++; for (let i = E.pts.length - 1; i >= 0; i--) { const q = E.pts[i]; if (Math.abs(q.x - e.x) < 5 && Math.abs(q.y - e.y) < 5) { q.v = { t, f, c: couleurs[NATURES[k][0]] || '#fff' }; } } }
+      else if (e.quoi === 'relire') E.relire += e.nb; else if (e.quoi === 'relue') { E.relues += e.L.length; for (const v of e.L) if (v.nat) E.montre.push(v); } else if (e.quoi === 'verif') E.verif = e;
+      else if (e.quoi === 'tri') { vuA = E.montre.length; E.gardes = Math.max(0, vuA - 10); for (const a of e.liste.filter(a => a.nat && !BANAL.has(a.nat.indexOf(Math.max(...a.nat)))).sort((a, b) => b.pn - a.pn).slice(0, 12)) E.montre.push({ x: a.x, y: a.y, nat: a.nat, garde: 1 }); for (const q of E.pts) q.garde = q.v?.f && e.liste.some(a => Math.abs(a.x - q.x) < 6 && Math.abs(a.y - q.y) < 6); E.tri = { ...e, t }; }
     },
     get debut() { return t0; },
     fin() { vivant = false; const i = carte.suit.indexOf(dessine); if (i >= 0) carte.suit.splice(i, 1); boite.hidden = true; carte.sale = true; }
@@ -37401,13 +37425,13 @@ async function lance(l) {
   const H = km * 500, cx = Math.round(l.x), cy = Math.round(l.y), Z = [cx - H, cy - H, cx + H, cy + H]; D = null; source.sols = []; source.zone = Z; source.reseau = true; cartes.vide(); $('#lieu').value = l.nom || ''; cartes.m.az = 315; cadran(); etat('analyse'); masque(false); theme(); cartes.zone = Z; cartes.hors = .42; cartes.autre = null; cartes.fond = 'photo';
   const kms = []; for (let j = km; j--;) for (let i = 0; i < km; i++) kms.push({ b: [Z[0] + i * 1000, Z[1] + j * 1000, Z[0] + i * 1000 + 1000, Z[1] + j * 1000 + 1000], p: 0 }); cartes.revele = kms; cartes.va(cx, cy, 4.4, 0); cartes.cadre(Z, 1500, 1.04);
   // la durée attendue vient des analyses déjà faites sur cet appareil
-  let rythme = 11; try { rythme = +localStorage.getItem('vauverne-rythme') || 11; } catch { } const depart = performance.now(), stop = () => { annule?.(); avant ? resultats(avant) : accueil(); };
+  let rythme = 28; try { rythme = +localStorage.getItem('vauverne-allure') || 28; } catch { } const depart = performance.now(), stop = () => { annule?.(); avant ? resultats(avant) : accueil(); };
   const W = attente({ boite: A, carte: cartes, nom: `${l.nom || 'Le point choisi'}, ${km * km} km²`, km, duree: rythme * km * km * 1000, vignette, el, typo, nf, calme, couleurs: COUL, annuler: stop }), finit = annule; annule = () => { W.fin(); finit(); };
   let avance = false, trie = 0; const etape = (t, v) => { if (v < .5 || avance) return; avance = true; for (const f of ['photo', 'p50', 'plan', 'em', 'geol']) morceaux(f, cx, cy, 900).catch(() => { }); const c = 4096, w = H * 1.9, h = w * Math.min(1.6, Math.max(.6, innerHeight / innerWidth)); // le relief des alentours, prêt pour l'arrivée
     for (let i = Math.floor((cx - w) / c); i <= (cx + w) / c; i++) for (let j = Math.floor((cy - h) / c); j <= (cy + h) / c; j++) source.tuile(`relief-4-${i}-${j}`).catch(() => { }); };
   try {
     const nomme = l.nom ? null : V.nomme(l.x, l.y), r = await V.analyse({ x: l.x, y: l.y, km, distance: dist, etape, signal: coupe.signal, suit: e => { if (e.quoi === 'tri') trie = performance.now(); W.recoit(e); }, sol: s => { const k = kms.find(k => Math.abs(k.b[0] - s.x0 - 96) < 2 && Math.abs(k.b[3] - s.y1 + 96) < 2); dernier = sol(s).then(q => { if (coupe.signal.aborted) return; source.sols.push(q); if (!k) return; const t0 = performance.now(), d = calme() ? 1 : 1500; return new Promise(ok => { const a = () => { if (coupe.signal.aborted) return ok(); k.p = Math.min(1, (performance.now() - t0) / d); cartes.sale = true; k.p < 1 ? requestAnimationFrame(a) : ok(); }; a(); }); }); } });
-    await dernier; if (coupe.signal.aborted) return; const d = adapte(r, { ...l, nom: l.nom || await nomme }, km, dist); try { localStorage.setItem('vauverne-rythme', ((performance.now() - depart) / 1000 / km / km * .5 + rythme * .5).toFixed(1)); } catch { } await attend(Math.max(250, 1600 - performance.now() + trie)); if (coupe.signal.aborted) return; W.fin(); fini(); await resultats(d, true); conserve(d); illustre(d);
+    await dernier; if (coupe.signal.aborted) return; const d = adapte(r, { ...l, nom: l.nom || await nomme }, km, dist); try { localStorage.setItem('vauverne-allure', ((performance.now() - depart) / 1000 / km / km * .5 + rythme * .5).toFixed(1)); } catch { } await attend(Math.max(250, 1600 - performance.now() + trie)); if (coupe.signal.aborted) return; W.fin(); fini(); await resultats(d, true); conserve(d); illustre(d);
   } catch (e) { if (coupe.signal.aborted) return; console.warn(e); W.fin(); veille?.release().catch(() => { }); A.replaceChildren(el('div', { className: 'ligne' }, el('div', {}, el('strong', {}, 'L’analyse s’est arrêtée'))), el('p', {}, erreur(e)), el('div', { className: 'actions' }, el('button', { className: 'plein', type: 'button', onclick: () => lance(l) }, 'Réessayer'), el('button', { className: 'doux', type: 'button', onclick: stop }, 'Fermer'))); A.hidden = false; }
 }
 // les deux petites images de « Tes dernières recherches »
